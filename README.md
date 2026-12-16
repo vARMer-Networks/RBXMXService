@@ -1,5 +1,10 @@
 # RBXMService | vLoader
 
+> [!IMPORTANT]
+> **Hold on,RBXMService is currently in Beta!** <br>
+> Found any bugs or problems? [Open an issue here!](../../issues/new) <br>
+> Contribute Directly with the Skidsphere via our [Discord Server](https://canary.discord.com/invite/EZvEf2WucJ).
+
 A modular deserializer for Roblox model files in Luau, built with [Rojo](https://rojo.space). It reads both
 **RBXMX** (XML) and **RBXM** (binary) models, turns them into Instances, and tells you, precisely, what it
 could and could not reconstruct.
