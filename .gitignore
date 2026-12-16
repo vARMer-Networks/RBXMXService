@@ -1,0 +1,8 @@
+*.rbxm
+*.rbxl
+*.rbxlx
+*.rbxmx.bak
+sourcemap.json
+
+# test fixtures are real Studio files and must be tracked
+!tests/Fixtures/**/*.rbxm
