@@ -394,9 +394,37 @@ Studio measurements.
   formats, with `<X> must be finite`.
 - **Object-backed Content** (`Content.fromObject`, e.g. EditableImage) cannot be rebuilt and is reported as an
   invalid value.
-- **Undocumented formats stay unsupported.** `AttributesSerialize` (Attributes) and CSG data
-  (`PhysicsData`, `MeshData`, `ChildData`, ...) are not decoded. Non-empty blobs are reported in
-  `SkippedProperties` as `UnsupportedFormat`; unions load with their bounding-box properties and look like boxes.
+- **Undocumented formats.** `AttributesSerialize` (Attributes) is not decoded. Non-empty blobs are
+  reported in `SkippedProperties` (and silently ignored when empty).
+
+### CSG / PartOperation support
+
+`UnionOperation`, `IntersectOperation`, and `NegateOperation` reconstruction is handled by
+`Core/CsgReconstructor` and `Serialization/CsgInspector`:
+
+- **Embedded payloads (preferred):** reads `ChildData`, `ChildData2`, and `AssetData` (via the
+  existing `PropertyParser` / `SharedStrings` path for both RBXMX and RBXM), selects the first
+  valid non-empty RBXM/RBXMX payload, and loads it through the internal nested `Loader` path.
+  Embedded scripts are always created inert (`Source` is never assigned or executed).
+- **Boolean hierarchy:** recursively reconstructs nested operations, separates `NegateOperation`
+  and `rbxNegated`-tagged parts for subtraction, uses `GeometryService:IntersectAsync` for
+  `IntersectOperation` and `UnionAsync`/`SubtractAsync` for `UnionOperation` (with
+  `SplitApart = false`), and transfers geometry onto the original instance via
+  `PartOperation:SubstituteGeometry` while restoring outer nonuniform `Size`.
+- **Format inspection:** `Serialization/CsgInspector` classifies `MeshData`/`MeshData2`
+  (`CSGMDL` v2/v4 with the 31-byte XOR cycle, `CSGMDL` v8 without assuming legacy XOR, and `CSGK`
+  keys) and `PhysicsData`/`PhysicalConfigData` (`CSGPHS` v0/`BLOCK`, v3/v5/v6/v7, and v8 Zstd
+  via `Binary/Zstd`). Raw mesh/physics blobs are never assigned directly to Roblox properties.
+- **Cloud-backed `AssetId` (optional):** when no embedded `ChildData`/`ChildData2`/`AssetData` is
+  present, `CsgReconstructor` checks an injectable `options.Services.AssetFetcher` (function or
+  table with `FetchPartOperationAssetAsync(assetId, maxSize)`). No built-in network endpoint is
+  assumed; when absent, a `CsgAssetUnavailable` warning is emitted and the bounding box is kept.
+- **Defensive limits (`options.Limits`):** `MaxCsgDepth` (16), `MaxCsgParts` (512),
+  `MaxCsgOperations` (512), `MaxCsgPayloadSize` (32 MB), and `MaxCloudAssetSize` (32 MB).
+- **Limitations:** requires `GeometryService` CSG APIs and `PartOperation:SubstituteGeometry`
+  at runtime. Cloud `PartOperationAsset` fetching requires a caller-supplied `AssetFetcher`.
+  `tests/Specs/Csg.spec.luau` uses a mock `GeometryService` for orchestration only; real geometry
+  behavior must be verified in Roblox Studio.
 - **Script Source needs SourceMaker or plugin permissions.** `Script.Source` is not writable by normal
   scripts. As in the original, scripts are created through `require(123068958552495)` (SourceMaker by Seraph),
   falling back to direct assignment (works in plugins). If neither works the script is still created

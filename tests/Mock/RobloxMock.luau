@@ -303,6 +303,24 @@ local function buildSchema()
 			Anchored = "bool", Size = "Vector3", MeshId = "string", TextureID = "string",
 			CollisionFidelity = "enum:CollisionFidelity", RenderFidelity = "enum:RenderFidelity",
 		}),
+		UnionOperation = with({
+			Anchored = "bool", CanCollide = "bool", Size = "Vector3", CFrame = "CFrame", Position = "Vector3",
+			Color = "Color3", BrickColor = "BrickColor", Material = "enum:Material", Transparency = "number",
+			CollisionFidelity = "enum:CollisionFidelity", RenderFidelity = "enum:RenderFidelity",
+			PivotOffset = "CFrame", InitialSize = "Vector3", UsePartColor = "bool",
+		}),
+		IntersectOperation = with({
+			Anchored = "bool", CanCollide = "bool", Size = "Vector3", CFrame = "CFrame", Position = "Vector3",
+			Color = "Color3", BrickColor = "BrickColor", Material = "enum:Material", Transparency = "number",
+			CollisionFidelity = "enum:CollisionFidelity", RenderFidelity = "enum:RenderFidelity",
+			PivotOffset = "CFrame", InitialSize = "Vector3", UsePartColor = "bool",
+		}),
+		NegateOperation = with({
+			Anchored = "bool", CanCollide = "bool", Size = "Vector3", CFrame = "CFrame", Position = "Vector3",
+			Color = "Color3", BrickColor = "BrickColor", Material = "enum:Material", Transparency = "number",
+			CollisionFidelity = "enum:CollisionFidelity", RenderFidelity = "enum:RenderFidelity",
+			PivotOffset = "CFrame", InitialSize = "Vector3", UsePartColor = "bool",
+		}),
 		ObjectValue = value("Instance?"),
 		StringValue = value("string"),
 		IntValue = value("number"),
@@ -437,6 +455,14 @@ local function installInstances(world)
 			if rawget(child, "_props").Name == name then return child end
 		end
 		return nil
+	end
+	function Methods.SubstituteGeometry(self, source)
+		-- Mirrors Studio: preserves CFrame/Name/Parent/Attributes/Tags/Children,
+		-- overwrites Size with source's unscaled Size.
+		local props = rawget(self, "_props")
+		props.Size = source.Size
+		props._set_Size = true
+		rawset(self, "_substitutedFrom", source)
 	end
 
 	Instance = {

@@ -5,9 +5,11 @@
 -- instances + report.
 
 local Context = require(script.Parent.Context)
+local CsgReconstructor = require(script.Parent.CsgReconstructor)
 local Document = require(script.Parent.Document)
 local InstanceFactory = require(script.Parent.InstanceFactory)
 local PropertyAssigner = require(script.Parent.PropertyAssigner)
+local ReferenceResolver = require(script.Parent.ReferenceResolver)
 local PropertyMap = require(script.Parent.Parent.Properties.PropertyMap)
 local PropertyParser = require(script.Parent.Parent.Serialization.PropertyParser)
 
@@ -35,6 +37,8 @@ local function nameOf(item): string?
 	return nil
 end
 
+local loadNested
+
 -- Creates the instance for one item and assigns its properties (not its children).
 local function constructItem(ctx, item)
 	local instance, consumed = InstanceFactory.create(ctx, item)
@@ -42,9 +46,21 @@ local function constructItem(ctx, item)
 	-- reference target, whatever class it ended up as.
 	ctx.References:register(item.Referent, instance)
 
+	local isPartOp = CsgReconstructor.isPartOperation(item.Class)
+	if isPartOp then
+		local merged = table.clone(consumed)
+		for key in pairs(CsgReconstructor.CONSUMED_PROPERTIES) do
+			merged[key] = true
+		end
+		consumed = merged
+	end
+
 	local info = { Class = item.Class, Referent = item.Referent, Instance = nameOf(item) }
 	for _, record in ipairs(item.Properties) do
 		PropertyAssigner.assign(ctx, instance, record, info, consumed)
+	end
+	if isPartOp then
+		CsgReconstructor.reconstruct(ctx, instance, item, loadNested)
 	end
 	-- Nothing reads this item's records again; let them go while the rest of the
 	-- document is still needed (binary items rebuild them lazily if asked).
@@ -114,6 +130,44 @@ local function readModel(data, ctx, format: string?, forParse: boolean?)
 		-- custom RBXMX handlers expect XML nodes for every property, so they bypass the scanner
 		FastXml = not forParse and ctx.Options.XmlFastPath and ctx.Options.Registry == nil,
 	})
+end
+
+-- Internal nested-document load for embedded CSG ChildData / ChildData2 /
+-- AssetData payloads. Reuses Document.read, SharedStrings, ReferenceResolver
+-- and buildTree while keeping the caller's Diagnostics, rollback list and CSG
+-- resource limits, and isolating referents/SharedStrings to the inner document.
+loadNested = function(parentCtx, data: string, format: string?)
+	local nestedOptions = table.clone(parentCtx.Options)
+	-- Embedded CSG documents are untrusted: never run serialized scripts.
+	nestedOptions.ScriptBuilder = function(spec)
+		parentCtx.Diagnostics:warn({ Class = spec.type }, "CsgEmbeddedScript",
+			"script inside embedded CSG payload was created inert (Source not assigned)")
+		return Instance.new(spec.type)
+	end
+	local nestedCtx = setmetatable({
+		Options = nestedOptions,
+		Diagnostics = parentCtx.Diagnostics,
+		Registry = rawget(parentCtx, "Registry"),
+		References = ReferenceResolver.new(parentCtx.Diagnostics),
+		SharedStrings = {},
+		Created = parentCtx.Created,
+		InstanceCount = 0,
+		_services = parentCtx._services,
+		_sourceMaker = false,
+		_csg = parentCtx._csg,
+	}, Context)
+
+	local model, err = readModel(data, nestedCtx, format)
+	if not model then
+		error(tostring(err), 0)
+	end
+	recordDocumentIssues(nestedCtx, model)
+	local roots = {}
+	for _, item in ipairs(model.Items) do
+		table.insert(roots, buildTree(nestedCtx, item))
+	end
+	nestedCtx.References:resolveAll()
+	return roots
 end
 
 -- Loads RBXMX text or RBXM binary data (detected automatically unless `format`

@@ -21,13 +21,16 @@ PropertyMap.Map = {
 	["Part0Internal"] = "Part0",
 	["Part1Internal"] = "Part1",
 
-	-- Undocumented binary formats: never guessed at (see Unsupported below).
+	-- CSG binary payloads: consumed by Core/CsgReconstructor on PartOperations,
+	-- skipped with diagnostics on non-PartOperation classes.
 	["AttributesSerialize"] = false,
 	["PhysicsData"] = false,
+	["PhysicalConfigData"] = false,
 	["MeshData"] = false,
 	["MeshData2"] = false,
 	["ChildData"] = false,
 	["ChildData2"] = false,
+	["AssetData"] = false,
 
 	-- Roblox-security-gated / engine-owned
 	["Capabilities"] = false,
@@ -48,10 +51,12 @@ PropertyMap.Map = {
 PropertyMap.SkipReasons = {
 	AttributesSerialize = "Attributes use an undocumented packed binary format",
 	PhysicsData = "CSG PhysicsData is an undocumented binary format; unions will look like their bounding box",
+	PhysicalConfigData = "CSG PhysicalConfigData is consumed by CsgReconstructor on PartOperations",
 	MeshData = "CSG mesh data is an undocumented binary format",
 	MeshData2 = "CSG mesh data is an undocumented binary format",
-	ChildData = "CSG child data is an undocumented binary format",
-	ChildData2 = "CSG child data is an undocumented binary format",
+	ChildData = "CSG child data is consumed by CsgReconstructor on PartOperations",
+	ChildData2 = "CSG child data is consumed by CsgReconstructor on PartOperations",
+	AssetData = "CSG AssetData is consumed by CsgReconstructor on PartOperations",
 	Capabilities = "SecurityCapabilities cannot be written without Roblox security permission",
 	DefinesCapabilities = "SecurityCapabilities cannot be written without Roblox security permission",
 	SourceAssetId = "read-only; engine assigns it",
@@ -70,10 +75,12 @@ PropertyMap.SkipReasons = {
 PropertyMap.Unsupported = {
 	AttributesSerialize = true,
 	PhysicsData = true,
+	PhysicalConfigData = true,
 	MeshData = true,
 	MeshData2 = true,
 	ChildData = true,
 	ChildData2 = true,
+	AssetData = true,
 }
 
 -- Resolution is per property *name*, but every property of every instance asks.

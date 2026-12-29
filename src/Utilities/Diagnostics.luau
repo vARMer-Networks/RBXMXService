@@ -19,6 +19,7 @@ local STAT_NAMES = {
 	"SharedStringsLoaded",
 	"SharedStringsUnresolved",
 	"ClassesSubstituted",
+	"CsgReconstructed",
 }
 
 function Diagnostics.new(options)
