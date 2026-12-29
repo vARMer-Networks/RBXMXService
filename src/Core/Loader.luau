@@ -46,6 +46,10 @@ local function constructItem(ctx, item)
 	-- reference target, whatever class it ended up as.
 	ctx.References:register(item.Referent, instance)
 
+	if ctx._onConstruct then
+		ctx._onConstruct(instance, item.Class)
+	end
+
 	local isPartOp = CsgReconstructor.isPartOperation(item.Class)
 	if isPartOp then
 		local merged = table.clone(consumed)
@@ -136,7 +140,7 @@ end
 -- AssetData payloads. Reuses Document.read, SharedStrings, ReferenceResolver
 -- and buildTree while keeping the caller's Diagnostics, rollback list and CSG
 -- resource limits, and isolating referents/SharedStrings to the inner document.
-loadNested = function(parentCtx, data: string, format: string?)
+loadNested = function(parentCtx, data: string, format: string?, onConstruct)
 	local nestedOptions = table.clone(parentCtx.Options)
 	-- Embedded CSG documents are untrusted: never run serialized scripts.
 	nestedOptions.ScriptBuilder = function(spec)
@@ -155,6 +159,7 @@ loadNested = function(parentCtx, data: string, format: string?)
 		_services = parentCtx._services,
 		_sourceMaker = false,
 		_csg = parentCtx._csg,
+		_onConstruct = onConstruct,
 	}, Context)
 
 	local model, err = readModel(data, nestedCtx, format)

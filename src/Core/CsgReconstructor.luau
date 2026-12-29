@@ -1,14 +1,15 @@
 --!nonstrict
 -- Reconstructs PartOperation instances (UnionOperation, IntersectOperation,
--- NegateOperation) from embedded ChildData / ChildData2 / AssetData RBXM(X)
--- payloads or an injectable cloud AssetFetcher, using GeometryService and
+-- NegateOperation) from embedded ChildData / ChildData2 / AssetData payloads
+-- or an injectable cloud AssetFetcher, using GeometryService and
 -- PartOperation:SubstituteGeometry so original instance identity, transforms,
--- attributes, tags, children and properties are preserved.
+-- PivotOffset, attributes, tags, children and properties are preserved.
 --
--- All state is per-load (passed via `ctx._csg`), with no global caches and no
+-- All state is per-load (stored in `ctx._csg`), with no global caches and no
 -- circular dependency on Loader (`Loader` supplies `loadNested`).
 
 local CsgInspector = require(script.Parent.Parent.Serialization.CsgInspector)
+local PartOperationAsset = require(script.Parent.Parent.Serialization.PartOperationAsset)
 local PropertyParser = require(script.Parent.Parent.Serialization.PropertyParser)
 
 local CsgReconstructor = {}
@@ -27,7 +28,15 @@ CsgReconstructor.CONSUMED_PROPERTIES = table.freeze({
 	PhysicsData = true,
 	PhysicalConfigData = true,
 	AssetData = true,
+	AssetId = true,
 })
+
+local CONTAINER_CLASSES = {
+	Model = true,
+	Folder = true,
+}
+
+local LIMIT_MARKER = "__vLoaderCsgLimit"
 
 function CsgReconstructor.isPartOperation(className: string?): boolean
 	return className ~= nil and PART_OPERATION_CLASSES[className] == true
@@ -36,7 +45,7 @@ end
 local function ensureState(ctx)
 	local state = ctx._csg
 	if not state then
-		state = { Depth = 0, Operations = 0, Parts = 0, NegatedSolids = {} }
+		state = { Depth = 0, Operations = 0, Parts = 0, NegatedSolids = {}, Counted = {} }
 		ctx._csg = state
 	end
 	return state
@@ -50,23 +59,12 @@ local function destroyAll(instances)
 	end
 end
 
-local CSG_PROPERTY_NAMES = {
-	ChildData = true,
-	ChildData2 = true,
-	MeshData = true,
-	MeshData2 = true,
-	PhysicsData = true,
-	PhysicalConfigData = true,
-	AssetData = true,
-	AssetId = true,
-}
-
 -- Collects all CSG-related property values in a single pass over item.Properties.
 local function collectCsgProperties(ctx, item, info)
 	local values = {}
 	for _, record in ipairs(item.Properties) do
 		local name = record.Name
-		if CSG_PROPERTY_NAMES[name] and values[name] == nil and not PropertyParser.isEmpty(record) then
+		if CsgReconstructor.CONSUMED_PROPERTIES[name] and values[name] == nil and not PropertyParser.isEmpty(record) then
 			local scoped = table.clone(info)
 			scoped.Property = name
 			scoped.Type = record.Type
@@ -116,7 +114,7 @@ local function inspectMetadata(ctx, values, info, maxPayload: number)
 	end
 end
 
-local function fetchCloudAsset(ctx, assetId: number, info, maxSize: number): (string?, string?)
+local function fetchCloudAsset(ctx, assetId: number, maxSize: number): (string?, string?)
 	local fetcher = ctx:getService("AssetFetcher")
 	if not fetcher then
 		return nil, "no AssetFetcher service configured for PartOperationAsset " .. tostring(assetId)
@@ -137,13 +135,16 @@ local function fetchCloudAsset(ctx, assetId: number, info, maxSize: number): (st
 	if result == nil then
 		return nil, "PartOperationAsset " .. tostring(assetId) .. " returned nil"
 	end
-	if type(result) == "string" then
-		if #result > maxSize then
-			return nil, ("PartOperationAsset %d exceeds size limit (%d > %d)"):format(assetId, #result, maxSize)
-		end
-		return result, nil
+	if type(result) ~= "string" then
+		return nil, "AssetFetcher returned unsupported result type: " .. typeof(result)
 	end
-	return nil, "AssetFetcher returned unsupported result type: " .. typeof(result)
+	if #result == 0 then
+		return nil, "PartOperationAsset " .. tostring(assetId) .. " returned an empty payload"
+	end
+	if #result > maxSize then
+		return nil, ("PartOperationAsset %d exceeds size limit (%d > %d)"):format(assetId, #result, maxSize)
+	end
+	return result, nil
 end
 
 local function isNegated(inst): boolean
@@ -166,11 +167,40 @@ local function isBasePartLike(inst): boolean
 	if ok then
 		return result
 	end
-	-- Minimal mocks without IsA: treat known part classes as BasePart.
 	local cls = inst.ClassName
 	return cls == "Part" or cls == "WedgePart" or cls == "CornerWedgePart"
 		or cls == "TrussPart" or cls == "MeshPart"
 		or cls == "UnionOperation" or cls == "IntersectOperation" or cls == "NegateOperation"
+end
+
+-- Collects constituent BaseParts from nested roots, descending into Model and
+-- Folder containers without recursing into another BasePart's children.
+local function collectConstituentParts(nestedRoots)
+	local parts = {}
+	local seen = {}
+	local stack = {}
+	for i = #nestedRoots, 1, -1 do
+		table.insert(stack, nestedRoots[i])
+	end
+	while #stack > 0 do
+		local inst = table.remove(stack)
+		if not seen[inst] then
+			seen[inst] = true
+			if isBasePartLike(inst) then
+				table.insert(parts, inst)
+			elseif CONTAINER_CLASSES[inst.ClassName] then
+				local ok, children = pcall(function()
+					return inst:GetChildren()
+				end)
+				if ok and type(children) == "table" then
+					for i = #children, 1, -1 do
+						table.insert(stack, children[i])
+					end
+				end
+			end
+		end
+	end
+	return parts
 end
 
 local function readEnum(instance, propName: string, fallback)
@@ -217,32 +247,30 @@ local function combineSolids(ctx, state, geometryService, opClass: string, child
 	local negatives = {}
 	local extras = {}
 	for _, child in ipairs(children) do
-		if isBasePartLike(child) then
-			if isNegated(child) then
-				-- GeometryService:SubtractAsync rejects NegateOperation directly
-				-- ("One of the primitives was of unknown type (error -4)"), so
-				-- feed its reconstructed positive solid instead.
-				local solid = state.NegatedSolids[child]
-				if solid ~= nil then
-					table.insert(negatives, solid)
-					state.NegatedSolids[child] = nil
-					table.insert(extras, solid)
-				elseif child.ClassName ~= "NegateOperation" then
-					table.insert(negatives, child)
-				else
-					ctx.Diagnostics:warn(info, "CsgMissingNegatedSolid",
-						"NegateOperation child has no reconstructed positive solid to subtract")
-				end
+		if isNegated(child) then
+			-- GeometryService:SubtractAsync rejects NegateOperation directly
+			-- ("One of the primitives was of unknown type (error -4)"), so feed
+			-- its reconstructed positive solid instead.
+			local solid = state.NegatedSolids[child]
+			if solid ~= nil then
+				table.insert(negatives, solid)
+				state.NegatedSolids[child] = nil
+				table.insert(extras, solid)
+			elseif child.ClassName ~= "NegateOperation" then
+				table.insert(negatives, child)
 			else
-				table.insert(positives, child)
+				ctx.Diagnostics:warn(info, "CsgMissingNegatedSolid",
+					"NegateOperation child has no reconstructed positive solid to subtract")
 			end
+		else
+			table.insert(positives, child)
 		end
 	end
 
 	if #positives == 0 then
 		ctx.Diagnostics:warn(info, "CsgNoPositiveParts",
 			opClass .. " has no positive constituent BaseParts to reconstruct")
-		return nil, extras
+		return nil, extras, false
 	end
 
 	local options = {
@@ -285,10 +313,132 @@ local function combineSolids(ctx, state, geometryService, opClass: string, child
 	return current, extras, fromNested
 end
 
+local function isLimitError(err): boolean
+	return type(err) == "table" and rawget(err, LIMIT_MARKER) == true
+end
+
+local function loadCandidate(ctx, state, candidate, limits, loadNested)
+	local createdStart = #ctx.Created
+	local function onConstruct(instance)
+		if isBasePartLike(instance) and not state.Counted[instance] then
+			state.Counted[instance] = true
+			state.Parts += 1
+			if state.Parts > limits.MaxCsgParts then
+				error({
+					[LIMIT_MARKER] = true,
+					Message = ("CSG constituent part limit exceeded (%d)"):format(limits.MaxCsgParts),
+				}, 0)
+			end
+		end
+	end
+
+	state.Depth += 1
+	local ok, result = pcall(loadNested, ctx, candidate.Data, candidate.Format, onConstruct)
+	state.Depth -= 1
+	if not ok then
+		-- Destroy any instances created by this failed candidate immediately.
+		for i = #ctx.Created, createdStart + 1, -1 do
+			local inst = ctx.Created[i]
+			ctx.Created[i] = nil
+			pcall(function() inst:Destroy() end)
+		end
+		return nil, result
+	end
+	return result, nil
+end
+
+local function buildCandidateList(ctx, csgProps, info, maxPayload: number, limits)
+	local candidates = {}
+
+	-- 1. Direct ChildData / ChildData2 candidates (deterministic order).
+	local direct, inspected = CsgInspector.collectChildCandidates({
+		{ Name = "ChildData", Data = csgProps.ChildData },
+		{ Name = "ChildData2", Data = csgProps.ChildData2 },
+	}, maxPayload)
+	for _, entry in ipairs(inspected) do
+		if entry.Kind == "TooLarge" then
+			local scoped = table.clone(info)
+			scoped.Property = entry.Name
+			ctx.Diagnostics:fail(scoped, "CsgLimitExceeded", entry.Error)
+			return nil, true
+		elseif entry.Kind == "Unknown" then
+			local scoped = table.clone(info)
+			scoped.Property = entry.Name
+			ctx.Diagnostics:warn(scoped, "CsgUnsupportedPayload",
+				entry.Name .. " is not a recognized RBXM/RBXMX payload")
+		end
+	end
+	for _, entry in ipairs(direct) do
+		table.insert(candidates, entry)
+	end
+
+	-- 2. Embedded AssetData (PartOperationAsset envelope or direct RBXM/RBXMX).
+	local assetData = csgProps.AssetData
+	if type(assetData) == "string" and #assetData > 0 then
+		local decoded, err, cat = PartOperationAsset.decode(ctx, assetData, maxPayload, limits)
+		if not decoded then
+			local scoped = table.clone(info)
+			scoped.Property = "AssetData"
+			if cat == "TooLarge" then
+				ctx.Diagnostics:fail(scoped, "CsgLimitExceeded", err)
+				return nil, true
+			end
+			ctx.Diagnostics:warn(scoped, "CsgAssetInvalid", err)
+		elseif decoded.Kind == "Envelope" then
+			inspectMetadata(ctx, decoded.Metadata, info, maxPayload)
+			for _, entry in ipairs(decoded.Candidates) do
+				table.insert(candidates, entry)
+			end
+		elseif decoded.Kind == "Direct" then
+			table.insert(candidates, { Name = "AssetData", Data = decoded.Data, Format = decoded.Format })
+		end
+	end
+
+	-- 3. Cloud-backed AssetId via injectable AssetFetcher (only if no local
+	--    candidates were found).
+	if #candidates == 0 then
+		local assetId = CsgInspector.parseAssetId(csgProps.AssetId)
+		if assetId then
+			local fetched, fetchErr = fetchCloudAsset(ctx, assetId, limits.MaxCloudAssetSize)
+			if not fetched then
+				ctx.Diagnostics:warn(info, "CsgAssetUnavailable", fetchErr)
+			else
+				local decoded, decErr, cat = PartOperationAsset.decode(ctx, fetched, limits.MaxCloudAssetSize, limits)
+				if not decoded then
+					if cat == "TooLarge" then
+						ctx.Diagnostics:fail(info, "CsgLimitExceeded", decErr)
+						return nil, true
+					end
+					ctx.Diagnostics:warn(info, "CsgCloudAssetInvalid",
+						("PartOperationAsset %d: %s"):format(assetId, tostring(decErr)))
+				elseif decoded.Kind == "Envelope" then
+					inspectMetadata(ctx, decoded.Metadata, info, limits.MaxCloudAssetSize)
+					for _, entry in ipairs(decoded.Candidates) do
+						entry.Name = ("AssetId:%d.%s"):format(assetId, entry.Name)
+						table.insert(candidates, entry)
+					end
+					if #decoded.Candidates == 0 then
+						ctx.Diagnostics:warn(info, "CsgCloudAssetInvalid",
+							("PartOperationAsset %d contains no valid ChildData/ChildData2"):format(assetId))
+					end
+				elseif decoded.Kind == "Direct" then
+					table.insert(candidates, {
+						Name = "AssetId:" .. tostring(assetId),
+						Data = decoded.Data,
+						Format = decoded.Format,
+					})
+				end
+			end
+		end
+	end
+
+	return candidates, false
+end
+
 -- Reconstructs geometry for `target` (a PartOperation already populated with
 -- its serialized properties) from its normalized `item`.
--- `loadNested(ctx, data, format)` parses and builds the embedded RBXM/RBXMX
--- document using the shared Loader pipeline while keeping `ctx` diagnostics.
+-- `loadNested(ctx, data, format, onConstruct?)` parses and builds the embedded
+-- RBXM/RBXMX document using the shared Loader pipeline.
 function CsgReconstructor.reconstruct(ctx, target, item, loadNested)
 	if not CsgReconstructor.isPartOperation(item.Class) then
 		return false
@@ -299,62 +449,19 @@ function CsgReconstructor.reconstruct(ctx, target, item, loadNested)
 	local state = ensureState(ctx)
 
 	local csgProps = collectCsgProperties(ctx, item, info)
-
-	-- Always classify MeshData / PhysicsData payloads for diagnostics.
 	inspectMetadata(ctx, csgProps, info, maxPayload)
 
-	-- 1. Select locally embedded child geometry (ChildData / ChildData2 / AssetData).
-	local selected, inspected = CsgInspector.selectChildPayload({
-		{ Name = "ChildData", Data = csgProps.ChildData },
-		{ Name = "ChildData2", Data = csgProps.ChildData2 },
-		{ Name = "AssetData", Data = csgProps.AssetData },
-	}, maxPayload)
-
-	for _, entry in ipairs(inspected) do
-		if entry.Kind == "TooLarge" then
-			local scoped = table.clone(info)
-			scoped.Property = entry.Name
-			ctx.Diagnostics:fail(scoped, "CsgLimitExceeded", entry.Error)
-			return false
-		elseif entry.Kind == "Unknown" then
-			local scoped = table.clone(info)
-			scoped.Property = entry.Name
-			ctx.Diagnostics:warn(scoped, "CsgUnsupportedPayload",
-				entry.Name .. " is not a recognized RBXM/RBXMX payload")
-		end
-	end
-
-	-- 2. Cloud-backed fallback via injectable AssetFetcher when no embedded geometry.
-	if selected == nil then
-		local assetId = CsgInspector.parseAssetId(csgProps.AssetId)
-		if assetId then
-			local fetched, fetchErr = fetchCloudAsset(ctx, assetId, info, limits.MaxCloudAssetSize)
-			if fetched then
-				local cloudInfo = CsgInspector.inspectChildData(fetched, limits.MaxCloudAssetSize)
-				if cloudInfo.Kind == "RBXM" or cloudInfo.Kind == "RBXMX" then
-					selected = { Name = "AssetId:" .. tostring(assetId), Data = fetched, Format = cloudInfo.Format, Info = cloudInfo }
-				else
-					ctx.Diagnostics:warn(info, "CsgCloudAssetInvalid",
-						("PartOperationAsset %d payload is not valid RBXM/RBXMX (%s)"):format(assetId, cloudInfo.Kind))
-				end
-			else
-				ctx.Diagnostics:warn(info, "CsgAssetUnavailable", fetchErr)
-			end
-		end
-	end
-
-	if selected == nil then
+	local candidates, aborted = buildCandidateList(ctx, csgProps, info, maxPayload, limits)
+	if aborted or not candidates or #candidates == 0 then
 		return false
 	end
 
-	-- 3. Recursion guard.
 	if state.Depth >= limits.MaxCsgDepth then
 		ctx.Diagnostics:fail(info, "CsgLimitExceeded",
 			("CSG recursion depth limit exceeded (%d)"):format(limits.MaxCsgDepth))
 		return false
 	end
 
-	-- 4. Need GeometryService to compute Boolean operations.
 	local geometryService = ctx:getService("GeometryService")
 	if not geometryService then
 		ctx.Diagnostics:warn(info, "CsgGeometryUnavailable",
@@ -362,36 +469,47 @@ function CsgReconstructor.reconstruct(ctx, target, item, loadNested)
 		return false
 	end
 
-	-- 5. Decode nested RBXM/RBXMX with the shared Loader pipeline.
-	state.Depth += 1
-	local nestedRoots, nestedErr
-	local okLoad, loadResult = pcall(function()
-		return loadNested(ctx, selected.Data, selected.Format)
-	end)
-	state.Depth -= 1
-	if not okLoad then
-		ctx.Diagnostics:fail(info, "CsgNestedLoadFailed",
-			("failed to parse %s: %s"):format(selected.Name, tostring(loadResult)))
-		return false
+	-- Validate candidates in deterministic priority order; if one fails to
+	-- parse, warn and fall through to the next candidate.
+	local nestedRoots, selectedName = nil, nil
+	local lastErr = nil
+	for _, candidate in ipairs(candidates) do
+		local roots, err = loadCandidate(ctx, state, candidate, limits, loadNested)
+		if roots ~= nil then
+			if #roots > 0 then
+				nestedRoots = roots
+				selectedName = candidate.Name
+				break
+			end
+			ctx.Diagnostics:warn(info, "CsgCandidateRejected",
+				candidate.Name .. " decoded no constituent instances")
+		elseif isLimitError(err) then
+			ctx.Diagnostics:fail(info, "CsgLimitExceeded", err.Message)
+			return false
+		else
+			lastErr = err
+			ctx.Diagnostics:warn(info, "CsgCandidateRejected",
+				("candidate %s failed to load: %s"):format(candidate.Name, tostring(err)))
+		end
 	end
-	nestedRoots = loadResult
-	if type(nestedRoots) ~= "table" or #nestedRoots == 0 then
-		ctx.Diagnostics:warn(info, "CsgEmptyChildData",
-			selected.Name .. " decoded no constituent instances")
+
+	if not nestedRoots then
+		if lastErr ~= nil then
+			ctx.Diagnostics:fail(info, "CsgNestedLoadFailed",
+				"all CSG child candidates failed to load: " .. tostring(lastErr))
+		end
 		return false
 	end
 
-	-- Enforce constituent part count limit across the nested roots.
-	state.Parts += #nestedRoots
-	if state.Parts > limits.MaxCsgParts then
+	local constituents = collectConstituentParts(nestedRoots)
+	if #constituents == 0 then
 		destroyAll(nestedRoots)
-		ctx.Diagnostics:fail(info, "CsgLimitExceeded",
-			("CSG constituent part limit exceeded (%d)"):format(limits.MaxCsgParts))
+		ctx.Diagnostics:warn(info, "CsgEmptyChildData",
+			tostring(selectedName) .. " contained no constituent BaseParts")
 		return false
 	end
 
-	-- 6. Combine constituent solids respecting Union / Intersect / Negate semantics.
-	local reconstructed, intermediates, fromNested = combineSolids(ctx, state, geometryService, item.Class, nestedRoots, target, info)
+	local reconstructed, intermediates, fromNested = combineSolids(ctx, state, geometryService, item.Class, constituents, target, info)
 	if not reconstructed then
 		destroyAll(intermediates)
 		destroyAll(nestedRoots)
@@ -402,7 +520,6 @@ function CsgReconstructor.reconstruct(ctx, target, item, loadNested)
 	-- SubtractAsync (which rejects NegateOperation instances directly).
 	if item.Class == "NegateOperation" then
 		local solid = reconstructed
-		-- If `solid` is a child part that will be destroyed below, clone it.
 		if fromNested then
 			local okClone, cloned = pcall(function()
 				return solid:Clone()
@@ -416,7 +533,6 @@ function CsgReconstructor.reconstruct(ctx, target, item, loadNested)
 				return false
 			end
 		end
-		-- Ensure the solid carries the NegateOperation's outer Size/CFrame if needed.
 		pcall(function()
 			local s = target.Size
 			if s and (s.X > 0 or s.Y > 0 or s.Z > 0) then
@@ -427,7 +543,6 @@ function CsgReconstructor.reconstruct(ctx, target, item, loadNested)
 			end
 		end)
 		state.NegatedSolids[target] = solid
-		-- Do not destroy `solid` yet; parent combineSolids will destroy it.
 		for _, inst in ipairs(intermediates) do
 			if inst ~= solid then
 				pcall(function() inst:Destroy() end)
@@ -438,15 +553,17 @@ function CsgReconstructor.reconstruct(ctx, target, item, loadNested)
 		return true
 	end
 
-	-- 7. Transfer reconstructed geometry onto the original PartOperation via
-	--    SubstituteGeometry, preserving identity, CFrame, PivotOffset, attributes,
-	--    tags, children, and restoring outer nonuniform Size.
-	local savedSize = nil
+	-- Snapshot outer transform/size before SubstituteGeometry, which preserves
+	-- CFrame/PivotOffset/attributes/tags/children but overwrites Size with the
+	-- unscaled source geometry's Size.
+	local savedSize, savedCFrame, savedPivot = nil, nil, nil
 	pcall(function()
 		local s = target.Size
 		if s and (s.X > 0 or s.Y > 0 or s.Z > 0) then
 			savedSize = s
 		end
+		savedCFrame = target.CFrame
+		savedPivot = target.PivotOffset
 	end)
 
 	local substituted = false
@@ -456,11 +573,17 @@ function CsgReconstructor.reconstruct(ctx, target, item, loadNested)
 		end)
 		if okSub then
 			substituted = true
-			if savedSize then
-				pcall(function()
+			pcall(function()
+				if savedSize then
 					target.Size = savedSize
-				end)
-			end
+				end
+				if savedCFrame and target.CFrame ~= savedCFrame then
+					target.CFrame = savedCFrame
+				end
+				if savedPivot and target.PivotOffset ~= savedPivot then
+					target.PivotOffset = savedPivot
+				end
+			end)
 			ctx.Diagnostics:increment("CsgReconstructed")
 		else
 			ctx.Diagnostics:fail(info, "CsgSubstituteFailed",

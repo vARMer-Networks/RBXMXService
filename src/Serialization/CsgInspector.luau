@@ -190,26 +190,34 @@ function CsgInspector.inspectChildData(data: any, maxSize: number?)
 	return { Kind = "Unknown", Size = size }
 end
 
--- Deterministically picks the first valid non-empty payload from `candidates`
--- (each `{ Name = string, Data = string }`). Returns selected entry (or nil)
--- plus an array of inspection records for every candidate checked.
-function CsgInspector.selectChildPayload(candidates, maxSize: number?)
+-- Classifies every candidate in deterministic priority order, returning
+-- header-recognized candidates (to parse & validate in order) plus inspection
+-- records for all candidates checked (including Empty, TooLarge, Unknown).
+function CsgInspector.collectChildCandidates(candidates, maxSize: number?)
 	local inspected = {}
-	local selected = nil
+	local valid = {}
 	for _, candidate in ipairs(candidates) do
 		local info = CsgInspector.inspectChildData(candidate.Data, maxSize)
 		info.Name = candidate.Name
 		table.insert(inspected, info)
-		if selected == nil and (info.Kind == "RBXM" or info.Kind == "RBXMX") then
-			selected = {
+		if info.Kind == "RBXM" or info.Kind == "RBXMX" then
+			table.insert(valid, {
 				Name = candidate.Name,
 				Data = candidate.Data,
 				Format = info.Format,
 				Info = info,
-			}
+			})
 		end
 	end
-	return selected, inspected
+	return valid, inspected
+end
+
+-- Deterministically picks the first header-recognized payload from `candidates`
+-- (each `{ Name = string, Data = string }`). Returns selected entry (or nil)
+-- plus an array of inspection records for every candidate checked.
+function CsgInspector.selectChildPayload(candidates, maxSize: number?)
+	local valid, inspected = CsgInspector.collectChildCandidates(candidates, maxSize)
+	return valid[1], inspected
 end
 
 -- Extracts a numeric asset id (or nil) from a Content descriptor or URI string.

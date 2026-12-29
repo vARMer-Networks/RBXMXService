@@ -456,6 +456,14 @@ local function installInstances(world)
 		end
 		return nil
 	end
+	function Methods.Clone(self)
+		local copy = Instance.new(rawget(self, "_class"))
+		local srcProps = rawget(self, "_props")
+		local dstProps = rawget(copy, "_props")
+		for k, v in pairs(srcProps) do dstProps[k] = v end
+		for _, tag in ipairs(rawget(self, "_tags")) do copy:AddTag(tag) end
+		return copy
+	end
 	function Methods.SubstituteGeometry(self, source)
 		-- Mirrors Studio: preserves CFrame/Name/Parent/Attributes/Tags/Children,
 		-- overwrites Size with source's unscaled Size.

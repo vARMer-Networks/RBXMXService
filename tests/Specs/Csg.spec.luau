@@ -1,7 +1,8 @@
 --!nonstrict
--- CSG serialization inspection and reconstruction orchestration tests.
--- Note: Mock GeometryService tests orchestration only; real geometry
--- correctness is verified in live Roblox Studio.
+-- CSG serialization inspection, PartOperationAsset decoding, and reconstruction
+-- orchestration tests.
+-- Note: Mock GeometryService tests orchestration only; actual geometry,
+-- collision, and SubstituteGeometry behavior require Roblox Studio verification.
 
 local T = require(script.Parent.Parent.Framework)
 local Lib = require(script.Parent.Parent.Helpers.Lib)
@@ -35,11 +36,47 @@ local function partRbxm(names: {string}, tags: {string}?)
 	})
 end
 
-local function fakeGeometry(log)
+local function modelWithPartsRbxm(names: {string})
+	local partRefs = {}
+	local parents = { { 0, -1 } }
+	for i = 1, #names do
+		partRefs[i] = i
+		table.insert(parents, { i, 0 })
+	end
+	return B.file({
+		classes = { { 0, "Model", { 0 } }, { 1, "Part", partRefs } },
+		props = { { 1, "Name", 0x01, B.strings(names) } },
+		parents = parents,
+	})
+end
+
+local function partOperationAssetRbxm(childData: string?, childData2: string?)
+	local props = {}
+	if childData ~= nil then
+		table.insert(props, { 0, "ChildData", 0x01, B.strings({ childData }) })
+	end
+	if childData2 ~= nil then
+		table.insert(props, { 0, "ChildData2", 0x01, B.strings({ childData2 }) })
+	end
+	return B.file({
+		classes = { { 0, "PartOperationAsset", { 0 } } },
+		props = props,
+		parents = { { 0, -1 } },
+	})
+end
+
+local function fakeGeometry(log, shouldFail: boolean?)
 	local function record(method, base, others, options)
 		local names = { base.Name }
-		for _, o in ipairs(others) do table.insert(names, o.Name) end
-		table.insert(log, { Method = method, Base = base.Name, Others = names, Options = options })
+		local classes = { base.ClassName }
+		for _, o in ipairs(others) do
+			table.insert(names, o.Name)
+			table.insert(classes, o.ClassName)
+		end
+		table.insert(log, { Method = method, Base = base.Name, Others = names, Classes = classes, Options = options })
+		if shouldFail then
+			error("simulated GeometryService failure")
+		end
 		local out = Instance.new(method == "IntersectAsync" and "IntersectOperation" or "UnionOperation")
 		out.Name = "GS_" .. method
 		out.Size = Vector3.new(2, 2, 2)
@@ -85,14 +122,18 @@ describe("CSG inspector", function()
 		expect(info.Supported):toBe(true)
 	end)
 
-	it("recognizes CSGK keys and unsupported CSGMDL versions", function()
+	it("recognizes CSGK keys and unsupported CSGMDL / CSGPHS versions", function()
 		local k = CsgInspector.inspectMesh("CSGKabcdef")
 		expect(k.Kind):toBe("CSGK")
 		expect(k.Key):toBe("abcdef")
 
-		local bad = CsgInspector.inspectMesh("CSGMDL\x63\x00\x00\x00")
-		expect(bad.Kind):toBe("CSGMDL")
-		expect(bad.Supported):toBe(false)
+		local badMesh = CsgInspector.inspectMesh("CSGMDL\x63\x00\x00\x00")
+		expect(badMesh.Kind):toBe("CSGMDL")
+		expect(badMesh.Supported):toBe(false)
+
+		local badPhs = CsgInspector.inspectPhysics("CSGPHS\x63\x00\x00\x00")
+		expect(badPhs.Kind):toBe("CSGPHS")
+		expect(badPhs.Supported):toBe(false)
 	end)
 
 	it("classifies CSGPHS v0 BLOCK and v6/v8 payloads", function()
@@ -114,29 +155,33 @@ describe("CSG inspector", function()
 		expect(CsgInspector.parseAssetId("")):toBeNil()
 	end)
 
-	it("selects first valid child payload when primary is empty", function()
+	it("collects all header-recognized candidates in priority order", function()
 		local rbxm = partRbxm({ "A", "B" })
-		local selected, inspected = CsgInspector.selectChildPayload({
+		local valid, inspected = CsgInspector.collectChildCandidates({
 			{ Name = "ChildData", Data = "" },
-			{ Name = "ChildData2", Data = rbxm },
+			{ Name = "ChildData2", Data = "<roblox!CORRUPT" },
+			{ Name = "AssetData", Data = rbxm },
 		})
-		expect(selected ~= nil):toBe(true)
-		expect(selected.Name):toBe("ChildData2")
-		expect(selected.Format):toBe("binary")
+		expect(#valid):toBe(2)
+		expect(valid[1].Name):toBe("ChildData2")
+		expect(valid[2].Name):toBe("AssetData")
 		expect(inspected[1].Kind):toBe("Empty")
-		expect(inspected[2].Kind):toBe("RBXM")
 	end)
 end)
 
 describe("CSG reconstruction orchestration", function()
-	it("reconstructs UnionOperation from ChildData and preserves Name and Size", function()
+	it("reconstructs UnionOperation from ChildData and preserves Name, Size, CFrame and PivotOffset", function()
 		local log = {}
 		local inner = partRbxm({ "PosA", "PosB" })
+		local cf = CFrame.new(10, 20, 30)
+		local pivot = CFrame.new(1, -2, 3)
 		local outer = B.file({
 			classes = { { 0, "UnionOperation", { 0 } } },
 			props = {
 				{ 0, "Name", 0x01, B.strings({ "MyUnion" }) },
 				{ 0, "size", 0x0E, B.vector3s({ { 8, 4, 2 } }) },
+				{ 0, "CFrame", 0x10, B.cframes({ { cf.X, cf.Y, cf.Z, 1, 0, 0, 0, 1, 0, 0, 0, 1 } }) },
+				{ 0, "PivotOffset", 0x10, B.cframes({ { pivot.X, pivot.Y, pivot.Z, 1, 0, 0, 0, 1, 0, 0, 0, 1 } }) },
 				{ 0, "ChildData", 0x01, B.strings({ inner }) },
 			},
 			parents = { { 0, -1 } },
@@ -145,18 +190,20 @@ describe("CSG reconstruction orchestration", function()
 		expect(#roots):toBe(1)
 		expect(roots[1].Name):toBe("MyUnion")
 		expect(roots[1].Size):toBe(Vector3.new(8, 4, 2))
+		expect(roots[1].CFrame):toBe(cf)
+		expect(roots[1].PivotOffset):toBe(pivot)
 		expect(report.Statistics.CsgReconstructed):toBe(1)
 		expect(#log):toBe(1)
 		expect(log[1].Method):toBe("UnionAsync")
 	end)
 
-	it("falls back to ChildData2 when ChildData is empty", function()
+	it("falls back to ChildData2 when ChildData has a corrupt RBXM header", function()
 		local log = {}
 		local inner = partRbxm({ "P1", "P2" })
 		local outer = B.file({
 			classes = { { 0, "UnionOperation", { 0 } } },
 			props = {
-				{ 0, "ChildData", 0x01, B.strings({ "" }) },
+				{ 0, "ChildData", 0x01, B.strings({ "<roblox!CORRUPT" }) },
 				{ 0, "ChildData2", 0x01, B.strings({ inner }) },
 			},
 			parents = { { 0, -1 } },
@@ -164,6 +211,83 @@ describe("CSG reconstruction orchestration", function()
 		local _, report = load(outer, { Services = { GeometryService = fakeGeometry(log) } })
 		expect(report.Statistics.CsgReconstructed):toBe(1)
 		expect(log[1].Method):toBe("UnionAsync")
+		local sawRejected = false
+		for _, w in ipairs(report.Warnings) do
+			if w.Category == "CsgCandidateRejected" then sawRejected = true end
+		end
+		expect(sawRejected):toBe(true)
+	end)
+
+	it("decodes PartOperationAsset envelopes from AssetData", function()
+		local log = {}
+		local inner = partRbxm({ "A1", "A2" })
+		local envelope = partOperationAssetRbxm("", inner)
+		local outer = B.file({
+			classes = { { 0, "UnionOperation", { 0 } } },
+			props = {
+				{ 0, "AssetData", 0x01, B.strings({ envelope }) },
+			},
+			parents = { { 0, -1 } },
+		})
+		local _, report = load(outer, { Services = { GeometryService = fakeGeometry(log) } })
+		expect(report.Statistics.CsgReconstructed):toBe(1)
+		expect(log[1].Method):toBe("UnionAsync")
+	end)
+
+	it("warns on malformed AssetData PartOperationAsset envelope", function()
+		local outer = B.file({
+			classes = { { 0, "UnionOperation", { 0 } } },
+			props = { { 0, "AssetData", 0x01, B.strings({ "<roblox!CORRUPT" }) } },
+			parents = { { 0, -1 } },
+		})
+		local _, report = load(outer, { Services = { GeometryService = fakeGeometry({}) } })
+		expect(report.Statistics.CsgReconstructed):toBe(0)
+		expect(report.Warnings[1].Category):toBe("CsgAssetInvalid")
+	end)
+
+	it("reconstructs cloud-backed PartOperationAsset via AssetFetcher in Strict mode", function()
+		local log = {}
+		local fetched = nil
+		local inner = partRbxm({ "C1", "C2" })
+		local envelope = partOperationAssetRbxm(inner)
+		local outer = B.file({
+			classes = { { 0, "UnionOperation", { 0 } } },
+			props = {
+				{ 0, "AssetId", 0x01, B.strings({ "https://www.roblox.com//asset/?id=777" }) },
+			},
+			parents = { { 0, -1 } },
+		})
+		local _, report = load(outer, {
+			Strict = true,
+			Services = {
+				GeometryService = fakeGeometry(log),
+				AssetFetcher = function(id)
+					fetched = id
+					return envelope
+				end,
+			},
+		})
+		expect(fetched):toBe(777)
+		expect(report.Statistics.CsgReconstructed):toBe(1)
+		expect(report.Success):toBe(true)
+	end)
+
+	it("handles invalid AssetFetcher return values gracefully", function()
+		for _, badReturn in ipairs({ 12345, {}, "" }) do
+			local outer = B.file({
+				classes = { { 0, "UnionOperation", { 0 } } },
+				props = { { 0, "AssetId", 0x01, B.strings({ "rbxassetid://888" }) } },
+				parents = { { 0, -1 } },
+			})
+			local _, report = load(outer, {
+				Services = {
+					GeometryService = fakeGeometry({}),
+					AssetFetcher = function() return badReturn end,
+				},
+			})
+			expect(report.Statistics.CsgReconstructed):toBe(0)
+			expect(#report.Warnings >= 1):toBe(true)
+		end
 	end)
 
 	it("uses IntersectAsync for IntersectOperation", function()
@@ -179,6 +303,33 @@ describe("CSG reconstruction orchestration", function()
 		expect(log[1].Method):toBe("IntersectAsync")
 	end)
 
+	it("unwraps nested NegateOperation so SubtractAsync never receives NegateOperation directly", function()
+		local log = {}
+		local negInner = partRbxm({ "Hole" })
+		local unionInner = B.file({
+			classes = {
+				{ 0, "Part", { 0 } },
+				{ 1, "NegateOperation", { 1 } },
+			},
+			props = {
+				{ 0, "Name", 0x01, B.strings({ "Body" }) },
+				{ 1, "Name", 0x01, B.strings({ "NegativePart" }) },
+				{ 1, "ChildData2", 0x01, B.strings({ negInner }) },
+			},
+			parents = {},
+		})
+		local outer = B.file({
+			classes = { { 0, "UnionOperation", { 0 } } },
+			props = { { 0, "ChildData2", 0x01, B.strings({ unionInner }) } },
+			parents = { { 0, -1 } },
+		})
+		local _, report = load(outer, { Services = { GeometryService = fakeGeometry(log) } })
+		expect(report.Statistics.CsgReconstructed):toBe(2)
+		expect(#log):toBe(1)
+		expect(log[1].Method):toBe("SubtractAsync")
+		expect(log[1].Classes[1]):toBe("Part")
+	end)
+
 	it("subtracts rbxNegated tagged parts from UnionOperation", function()
 		local log = {}
 		local inner = partRbxm({ "Body", "Cut" }, { "", "rbxNegated" })
@@ -192,40 +343,46 @@ describe("CSG reconstruction orchestration", function()
 		expect(log[1].Method):toBe("SubtractAsync")
 	end)
 
-	it("reconstructs cloud-backed AssetId through injectable AssetFetcher", function()
+	it("collects constituent BaseParts inside Model containers and enforces MaxCsgParts on descendants", function()
 		local log = {}
-		local fetched = nil
-		local inner = partRbxm({ "C1", "C2" })
+		local inner = modelWithPartsRbxm({ "M1", "M2", "M3" })
 		local outer = B.file({
 			classes = { { 0, "UnionOperation", { 0 } } },
-			props = {
-				{ 0, "AssetId", 0x01, B.strings({ "https://www.roblox.com//asset/?id=777" }) },
-			},
+			props = { { 0, "ChildData2", 0x01, B.strings({ inner }) } },
 			parents = { { 0, -1 } },
 		})
-		local _, report = load(outer, {
-			Services = {
-				GeometryService = fakeGeometry(log),
-				AssetFetcher = function(id)
-					fetched = id
-					return inner
-				end,
-			},
+		local _, okReport = load(outer, {
+			Services = { GeometryService = fakeGeometry(log) },
+			Limits = { MaxCsgParts = 3 },
 		})
-		expect(fetched):toBe(777)
-		expect(report.Statistics.CsgReconstructed):toBe(1)
+		expect(okReport.Statistics.CsgReconstructed):toBe(1)
+		expect(log[1].Method):toBe("UnionAsync")
+
+		expect(function()
+			load(outer, {
+				Strict = true,
+				Services = { GeometryService = fakeGeometry({}) },
+				Limits = { MaxCsgParts = 2 },
+			})
+		end):toThrow("CsgLimitExceeded")
 	end)
 
-	it("warns gracefully when cloud AssetFetcher is missing", function()
+	it("cleans up temporary instances when GeometryService fails", function()
+		Mock.newWorld()
+		local inner = partRbxm({ "A", "B" })
 		local outer = B.file({
 			classes = { { 0, "UnionOperation", { 0 } } },
-			props = { { 0, "AssetId", 0x01, B.strings({ "rbxassetid://999" }) } },
+			props = { { 0, "ChildData2", 0x01, B.strings({ inner }) } },
 			parents = { { 0, -1 } },
 		})
-		local roots, report = load(outer)
-		expect(#roots):toBe(1)
-		expect(report.Statistics.CsgReconstructed):toBe(0)
-		expect(#report.Warnings >= 1):toBe(true)
+		local roots = load(outer, { Services = { GeometryService = fakeGeometry({}, true) } })
+		local alive = 0
+		for _, inst in ipairs(Mock.world.created) do
+			if inst ~= roots[1] and rawget(inst, "_destroyed") ~= true then
+				alive += 1
+			end
+		end
+		expect(alive):toBe(0)
 	end)
 
 	it("enforces CSG payload size limit and strict mode rollback", function()
