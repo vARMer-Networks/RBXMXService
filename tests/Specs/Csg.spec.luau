@@ -396,4 +396,22 @@ describe("CSG reconstruction orchestration", function()
 			load(outer, { Strict = true, Limits = { MaxCsgPayloadSize = 10 } })
 		end):toThrow("CsgLimitExceeded")
 	end)
+
+	it("passes serialized CollisionFidelity and RenderFidelity to GeometryService", function()
+		local log = {}
+		local inner = partRbxm({ "A", "B" })
+		local outer = B.file({
+			classes = { { 0, "UnionOperation", { 0 } } },
+			props = {
+				{ 0, "CollisionFidelity", 0x12, B.interleaveU32({ 3 }) }, -- PreciseConvexDecomposition
+				{ 0, "RenderFidelity", 0x12, B.interleaveU32({ 1 }) },    -- Performance
+				{ 0, "ChildData2", 0x01, B.strings({ inner }) },
+			},
+			parents = { { 0, -1 } },
+		})
+		local _, report = load(outer, { Services = { GeometryService = fakeGeometry(log) } })
+		expect(report.Statistics.CsgReconstructed):toBe(1)
+		expect(log[1].Options.CollisionFidelity):toBe(Enum.CollisionFidelity.PreciseConvexDecomposition)
+		expect(log[1].Options.RenderFidelity):toBe(Enum.RenderFidelity.Performance)
+	end)
 end)

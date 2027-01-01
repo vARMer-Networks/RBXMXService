@@ -11,6 +11,8 @@
 local CsgInspector = require(script.Parent.Parent.Serialization.CsgInspector)
 local PartOperationAsset = require(script.Parent.Parent.Serialization.PartOperationAsset)
 local PropertyParser = require(script.Parent.Parent.Serialization.PropertyParser)
+local EnumParser = require(script.Parent.Parent.Serialization.EnumParser)
+local TypeRegistry = require(script.Parent.Parent.Properties.TypeRegistry)
 
 local CsgReconstructor = {}
 
@@ -213,6 +215,32 @@ local function readEnum(instance, propName: string, fallback)
 	return fallback
 end
 
+-- Reads CollisionFidelity / RenderFidelity from serialized item.Properties
+-- rather than the live PartOperation, because Studio ignores writing
+-- CollisionFidelity onto an empty PartOperation before SubstituteGeometry.
+local function readSerializedFidelity(ctx, item, name: string, enumType, fallback, info)
+	for _, record in ipairs(item.Properties) do
+		if record.Name == name then
+			local scoped = table.clone(info)
+			scoped.Property = name
+			scoped.Type = record.Type
+			local status, value = PropertyParser.decode(ctx.Registry, ctx, record, scoped)
+			if status == PropertyParser.Status.Ok then
+				if TypeRegistry.markerOf(value) == "Deferred" then
+					local enumItem = EnumParser.fromEnum(enumType, value.Number)
+					if enumItem then
+						return enumItem
+					end
+				elseif typeof(value) == "EnumItem" and value.EnumType == enumType then
+					return value
+				end
+			end
+			break
+		end
+	end
+	return fallback
+end
+
 local function runBooleanOp(ctx, state, geometryService, method: string, base, others, options, info)
 	local limits = ctx.Options.Limits
 	if state.Operations >= limits.MaxCsgOperations then
@@ -242,7 +270,7 @@ local function runBooleanOp(ctx, state, geometryService, method: string, base, o
 	return result
 end
 
-local function combineSolids(ctx, state, geometryService, opClass: string, children, target, info)
+local function combineSolids(ctx, state, geometryService, opClass: string, children, options, info)
 	local positives = {}
 	local negatives = {}
 	local extras = {}
@@ -272,12 +300,6 @@ local function combineSolids(ctx, state, geometryService, opClass: string, child
 			opClass .. " has no positive constituent BaseParts to reconstruct")
 		return nil, extras, false
 	end
-
-	local options = {
-		CollisionFidelity = readEnum(target, "CollisionFidelity", Enum.CollisionFidelity.Default),
-		RenderFidelity = readEnum(target, "RenderFidelity", Enum.RenderFidelity.Automatic),
-		SplitApart = false,
-	}
 
 	local current = positives[1]
 	local fromNested = true
@@ -509,7 +531,15 @@ function CsgReconstructor.reconstruct(ctx, target, item, loadNested)
 		return false
 	end
 
-	local reconstructed, intermediates, fromNested = combineSolids(ctx, state, geometryService, item.Class, constituents, target, info)
+	local geometryOptions = {
+		CollisionFidelity = readSerializedFidelity(ctx, item, "CollisionFidelity", Enum.CollisionFidelity,
+			readEnum(target, "CollisionFidelity", Enum.CollisionFidelity.Default), info),
+		RenderFidelity = readSerializedFidelity(ctx, item, "RenderFidelity", Enum.RenderFidelity,
+			readEnum(target, "RenderFidelity", Enum.RenderFidelity.Automatic), info),
+		SplitApart = false,
+	}
+
+	local reconstructed, intermediates, fromNested = combineSolids(ctx, state, geometryService, item.Class, constituents, geometryOptions, info)
 	if not reconstructed then
 		destroyAll(intermediates)
 		destroyAll(nestedRoots)
