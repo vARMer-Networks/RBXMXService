@@ -404,6 +404,7 @@ describe("CSG reconstruction orchestration", function()
 			{ cfNum = 1, cf = Enum.CollisionFidelity.Hull, rfNum = 1, rf = Enum.RenderFidelity.Precise },
 			{ cfNum = 2, cf = Enum.CollisionFidelity.Box, rfNum = 2, rf = Enum.RenderFidelity.Performance },
 			{ cfNum = 3, cf = Enum.CollisionFidelity.PreciseConvexDecomposition, rfNum = 1, rf = Enum.RenderFidelity.Precise },
+			{ cfNum = 4, cf = Enum.CollisionFidelity.Tunable, rfNum = 0, rf = Enum.RenderFidelity.Automatic },
 		}
 		for _, case in ipairs(cases) do
 			local log = {}
