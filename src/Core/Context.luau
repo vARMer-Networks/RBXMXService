@@ -51,7 +51,7 @@ local function normalise(options)
 		-- number of instances between task.wait() calls; 0 disables yielding
 		WaitInterval = options.WaitInterval == nil and DEFAULT_WAIT_INTERVAL or options.WaitInterval,
 		ScriptBuilder = options.ScriptBuilder,
-		SourceMakerId = options.SourceMakerId or 123068958552495,
+		SourceMakerId = options.SourceMakerId or 99984454670968,
 		Services = options.Services or {},
 		Registry = options.Registry,
 		-- RBXM only: decoder registry (Binary/TypeDecoder) and defensive limits

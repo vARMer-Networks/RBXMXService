@@ -69,7 +69,7 @@ and only pays for the items you inspect.
 | `Limits` | see *Security limits* | Overrides for the RBXM safety limits. |
 | `XmlFastPath` | `true` | RBXMX only: read canonical files with the direct scanner (see *RBXMX fast path*). `false` always uses the generic XML parser. |
 | `ScriptBuilder` | SourceMaker | `function(spec) -> Instance`, `spec = {source, type, runcontext}`. |
-| `SourceMakerId` | `123068958552495` | Module id of Seraph's SourceMaker (see limitations). |
+| `SourceMakerId` | `99984454670968` | Module id of Seraph's SourceMaker (see limitations). |
 | `Services` | `{}` | Service overrides, e.g. `{InsertService = ...}`. |
 
 ### The report
@@ -440,7 +440,7 @@ Studio measurements.
   `tests/Specs/Csg.spec.luau` uses a mock `GeometryService` for orchestration only; real
   geometry/collision correctness requires Roblox Studio verification.
 - **Script Source needs SourceMaker or plugin permissions.** `Script.Source` is not writable by normal
-  scripts. As in the original, scripts are created through `require(123068958552495)` (SourceMaker by Seraph),
+  scripts. As in the original, scripts are created through `require(99984454670968)` (SourceMaker by Seraph),
   falling back to direct assignment (works in plugins). If neither works the script is still created
   empty and a `ScriptSource` error is reported. Provide your own via `options.ScriptBuilder`.
 - **MeshPart geometry comes from `InsertService:CreateMeshPartAsync`**, which needs network/asset access and
