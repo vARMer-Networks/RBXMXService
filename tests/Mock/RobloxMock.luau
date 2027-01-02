@@ -98,7 +98,7 @@ local function buildEnums()
 		FontStyle = defineEnum("FontStyle", { { "Normal", 0 }, { "Italic", 1 } }),
 		RunContext = defineEnum("RunContext", { { "Legacy", 0 }, { "Server", 1 }, { "Client", 2 }, { "Plugin", 3 } }),
 		CollisionFidelity = defineEnum("CollisionFidelity", { { "Default", 0 }, { "Hull", 1 }, { "Box", 2 }, { "PreciseConvexDecomposition", 3 } }),
-		RenderFidelity = defineEnum("RenderFidelity", { { "Precise", 0 }, { "Performance", 1 }, { "Automatic", 2 } }),
+		RenderFidelity = defineEnum("RenderFidelity", { { "Automatic", 0 }, { "Precise", 1 }, { "Performance", 2 } }),
 		PartType = defineEnum("PartType", { { "Ball", 0 }, { "Block", 1 }, { "Cylinder", 2 } }),
 		SurfaceType = defineEnum("SurfaceType", { { "Smooth", 0 }, { "Glue", 1 }, { "Weld", 2 }, { "Studs", 3 }, { "Inlet", 4 } }),
 	}

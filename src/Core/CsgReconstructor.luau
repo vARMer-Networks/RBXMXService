@@ -339,12 +339,26 @@ local function isLimitError(err): boolean
 	return type(err) == "table" and rawget(err, LIMIT_MARKER) == true
 end
 
+local function uncountInstance(state, inst)
+	if state.Counted[inst] then
+		state.Counted[inst] = nil
+		if state.Parts > 0 then
+			state.Parts -= 1
+		end
+	end
+	if state.NegatedSolids[inst] then
+		state.NegatedSolids[inst] = nil
+	end
+end
+
 local function loadCandidate(ctx, state, candidate, limits, loadNested)
 	local createdStart = #ctx.Created
+	local countedThisAttempt = {}
 	local function onConstruct(instance)
 		if isBasePartLike(instance) and not state.Counted[instance] then
 			state.Counted[instance] = true
 			state.Parts += 1
+			table.insert(countedThisAttempt, instance)
 			if state.Parts > limits.MaxCsgParts then
 				error({
 					[LIMIT_MARKER] = true,
@@ -358,11 +372,17 @@ local function loadCandidate(ctx, state, candidate, limits, loadNested)
 	local ok, result = pcall(loadNested, ctx, candidate.Data, candidate.Format, onConstruct)
 	state.Depth -= 1
 	if not ok then
-		-- Destroy any instances created by this failed candidate immediately.
+		-- Destroy any instances created by this failed candidate (including any
+		-- nested CSG instances created within it) and roll back their accounting.
 		for i = #ctx.Created, createdStart + 1, -1 do
 			local inst = ctx.Created[i]
 			ctx.Created[i] = nil
+			uncountInstance(state, inst)
 			pcall(function() inst:Destroy() end)
+		end
+		-- Safety net: also reverse any counted instance not recorded in ctx.Created.
+		for _, inst in ipairs(countedThisAttempt) do
+			uncountInstance(state, inst)
 		end
 		return nil, result
 	end

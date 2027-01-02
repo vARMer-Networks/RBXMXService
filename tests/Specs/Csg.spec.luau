@@ -398,20 +398,122 @@ describe("CSG reconstruction orchestration", function()
 	end)
 
 	it("passes serialized CollisionFidelity and RenderFidelity to GeometryService", function()
+		local inner = partRbxm({ "A", "B" })
+		local cases = {
+			{ cfNum = 0, cf = Enum.CollisionFidelity.Default, rfNum = 0, rf = Enum.RenderFidelity.Automatic },
+			{ cfNum = 1, cf = Enum.CollisionFidelity.Hull, rfNum = 1, rf = Enum.RenderFidelity.Precise },
+			{ cfNum = 2, cf = Enum.CollisionFidelity.Box, rfNum = 2, rf = Enum.RenderFidelity.Performance },
+			{ cfNum = 3, cf = Enum.CollisionFidelity.PreciseConvexDecomposition, rfNum = 1, rf = Enum.RenderFidelity.Precise },
+		}
+		for _, case in ipairs(cases) do
+			local log = {}
+			local outer = B.file({
+				classes = { { 0, "UnionOperation", { 0 } } },
+				props = {
+					{ 0, "CollisionFidelity", 0x12, B.interleaveU32({ case.cfNum }) },
+					{ 0, "RenderFidelity", 0x12, B.interleaveU32({ case.rfNum }) },
+					{ 0, "ChildData2", 0x01, B.strings({ inner }) },
+				},
+				parents = { { 0, -1 } },
+			})
+			local _, report = load(outer, { Services = { GeometryService = fakeGeometry(log) } })
+			expect(report.Statistics.CsgReconstructed):toBe(1)
+			expect(log[1].Options.CollisionFidelity):toBe(case.cf)
+			expect(log[1].Options.RenderFidelity):toBe(case.rf)
+		end
+	end)
+
+	it("falls back safely and reports diagnostics for invalid serialized fidelity values", function()
 		local log = {}
 		local inner = partRbxm({ "A", "B" })
 		local outer = B.file({
 			classes = { { 0, "UnionOperation", { 0 } } },
 			props = {
-				{ 0, "CollisionFidelity", 0x12, B.interleaveU32({ 3 }) }, -- PreciseConvexDecomposition
-				{ 0, "RenderFidelity", 0x12, B.interleaveU32({ 1 }) },    -- Performance
+				{ 0, "CollisionFidelity", 0x12, B.interleaveU32({ 99 }) },
+				{ 0, "RenderFidelity", 0x12, B.interleaveU32({ 99 }) },
 				{ 0, "ChildData2", 0x01, B.strings({ inner }) },
 			},
 			parents = { { 0, -1 } },
 		})
 		local _, report = load(outer, { Services = { GeometryService = fakeGeometry(log) } })
 		expect(report.Statistics.CsgReconstructed):toBe(1)
-		expect(log[1].Options.CollisionFidelity):toBe(Enum.CollisionFidelity.PreciseConvexDecomposition)
-		expect(log[1].Options.RenderFidelity):toBe(Enum.RenderFidelity.Performance)
+		expect(log[1].Options.CollisionFidelity):toBe(Enum.CollisionFidelity.Default)
+		expect(log[1].Options.RenderFidelity):toBe(Enum.RenderFidelity.Automatic)
+		expect(#report.Errors >= 2):toBe(true)
+	end)
+
+	it("rolls back part accounting when a candidate fails after constructing BaseParts", function()
+		local CsgReconstructor = require(script.Parent.Parent.Parent.vLoader.Core.CsgReconstructor)
+		local Context = require(script.Parent.Parent.Parent.vLoader.Core.Context)
+
+		Mock.newWorld()
+		local log = {}
+		local ctx = Context.new({
+			Limits = { MaxCsgParts = 3 },
+			Services = { GeometryService = fakeGeometry(log) },
+		})
+
+		-- Seed one previously counted instance from an earlier successful load.
+		local prior = Instance.new("Part")
+		ctx:track(prior)
+		ctx._csg = {
+			Depth = 0,
+			Operations = 0,
+			Parts = 1,
+			NegatedSolids = {},
+			Counted = { [prior] = true },
+		}
+
+		local target = Instance.new("UnionOperation")
+		target.Name = "FallbackUnion"
+		local inner = partRbxm({ "P1", "P2" })
+		local item = {
+			Class = "UnionOperation",
+			Referent = "RBX0",
+			Properties = {
+				{ Name = "ChildData", Type = "String", Value = inner },
+				{ Name = "ChildData2", Type = "String", Value = inner },
+				{ Name = "AssetData", Type = "String", Value = inner },
+			},
+		}
+
+		local attempt = 0
+		local failedCreated = {}
+		local ok = CsgReconstructor.reconstruct(ctx, target, item, function(nestedCtx, _, _, onConstruct)
+			attempt += 1
+			if attempt <= 2 then
+				-- Fail twice after constructing 2 parts each time; without rollback
+				-- this would exhaust MaxCsgParts (1 + 2 = 3, then 4 > 3).
+				local p1 = Instance.new("Part")
+				nestedCtx:track(p1)
+				table.insert(failedCreated, p1)
+				onConstruct(p1)
+				local p2 = Instance.new("Part")
+				nestedCtx:track(p2)
+				table.insert(failedCreated, p2)
+				onConstruct(p2)
+				error("simulated candidate parse failure #" .. attempt, 0)
+			end
+			local a = Instance.new("Part")
+			local b = Instance.new("Part")
+			nestedCtx:track(a)
+			nestedCtx:track(b)
+			onConstruct(a)
+			onConstruct(b)
+			return { a, b }
+		end)
+
+		expect(ok):toBe(true)
+		expect(attempt):toBe(3)
+		-- Prior instance stays counted; only the 2 parts from candidate #3 were added.
+		expect(ctx._csg.Parts):toBe(3)
+		expect(ctx._csg.Counted[prior]):toBe(true)
+		for _, inst in ipairs(failedCreated) do
+			expect(rawget(inst, "_destroyed")):toBe(true)
+			expect(ctx._csg.Counted[inst]):toBeNil()
+		end
+		expect(rawget(prior, "_destroyed")):toBeNil()
+		expect(#log):toBe(1)
+		expect(log[1].Method):toBe("UnionAsync")
 	end)
 end)
