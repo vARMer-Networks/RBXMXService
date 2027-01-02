@@ -310,7 +310,7 @@ describe("shared pipeline", function()
 			local roots, report = load(data, { Services = { InsertService = fakeInsertService(log) } })
 			expect(#log >= 1):toBe(true)
 			expect(log[#log].collision):toBe(Enum.CollisionFidelity.Box)
-			expect(log[#log].render):toBe(Enum.RenderFidelity.Performance)
+			expect(log[#log].render):toBe(Enum.RenderFidelity.Precise)
 			expect(report.Success):toBe(true)
 		end)
 

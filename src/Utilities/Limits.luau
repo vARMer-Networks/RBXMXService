@@ -14,6 +14,11 @@ export type Limits = {
 	MaxProperties: number,       -- property values (instances x properties) across all PROP chunks
 	MaxStringSize: number,       -- bytes of any single length-prefixed string
 	MaxDepth: number,            -- hierarchy depth (a root is depth 1)
+	MaxCsgDepth: number,         -- nested CSG ChildData / ChildData2 recursion depth
+	MaxCsgParts: number,         -- total constituent parts decoded across CSG operations
+	MaxCsgOperations: number,    -- total GeometryService Boolean operations per load
+	MaxCsgPayloadSize: number,   -- bytes of a single embedded CSG payload
+	MaxCloudAssetSize: number,   -- bytes of a fetched PartOperationAsset payload
 }
 
 Limits.Defaults = table.freeze({
@@ -25,6 +30,11 @@ Limits.Defaults = table.freeze({
 	MaxProperties = 50000000,
 	MaxStringSize = 64 * 1024 * 1024,
 	MaxDepth = 4096,
+	MaxCsgDepth = 16,
+	MaxCsgParts = 512,
+	MaxCsgOperations = 512,
+	MaxCsgPayloadSize = 32 * 1024 * 1024,
+	MaxCloudAssetSize = 32 * 1024 * 1024,
 })
 
 -- Returns a complete limits table (defaults overlaid with `overrides`) or

@@ -97,8 +97,8 @@ local function buildEnums()
 		}),
 		FontStyle = defineEnum("FontStyle", { { "Normal", 0 }, { "Italic", 1 } }),
 		RunContext = defineEnum("RunContext", { { "Legacy", 0 }, { "Server", 1 }, { "Client", 2 }, { "Plugin", 3 } }),
-		CollisionFidelity = defineEnum("CollisionFidelity", { { "Default", 0 }, { "Hull", 1 }, { "Box", 2 }, { "PreciseConvexDecomposition", 3 } }),
-		RenderFidelity = defineEnum("RenderFidelity", { { "Precise", 0 }, { "Performance", 1 }, { "Automatic", 2 } }),
+		CollisionFidelity = defineEnum("CollisionFidelity", { { "Default", 0 }, { "Hull", 1 }, { "Box", 2 }, { "PreciseConvexDecomposition", 3 }, { "Tunable", 4 } }),
+		RenderFidelity = defineEnum("RenderFidelity", { { "Automatic", 0 }, { "Precise", 1 }, { "Performance", 2 } }),
 		PartType = defineEnum("PartType", { { "Ball", 0 }, { "Block", 1 }, { "Cylinder", 2 } }),
 		SurfaceType = defineEnum("SurfaceType", { { "Smooth", 0 }, { "Glue", 1 }, { "Weld", 2 }, { "Studs", 3 }, { "Inlet", 4 } }),
 	}
@@ -303,6 +303,24 @@ local function buildSchema()
 			Anchored = "bool", Size = "Vector3", MeshId = "string", TextureID = "string",
 			CollisionFidelity = "enum:CollisionFidelity", RenderFidelity = "enum:RenderFidelity",
 		}),
+		UnionOperation = with({
+			Anchored = "bool", CanCollide = "bool", Size = "Vector3", CFrame = "CFrame", Position = "Vector3",
+			Color = "Color3", BrickColor = "BrickColor", Material = "enum:Material", Transparency = "number",
+			CollisionFidelity = "enum:CollisionFidelity", RenderFidelity = "enum:RenderFidelity",
+			PivotOffset = "CFrame", InitialSize = "Vector3", UsePartColor = "bool",
+		}),
+		IntersectOperation = with({
+			Anchored = "bool", CanCollide = "bool", Size = "Vector3", CFrame = "CFrame", Position = "Vector3",
+			Color = "Color3", BrickColor = "BrickColor", Material = "enum:Material", Transparency = "number",
+			CollisionFidelity = "enum:CollisionFidelity", RenderFidelity = "enum:RenderFidelity",
+			PivotOffset = "CFrame", InitialSize = "Vector3", UsePartColor = "bool",
+		}),
+		NegateOperation = with({
+			Anchored = "bool", CanCollide = "bool", Size = "Vector3", CFrame = "CFrame", Position = "Vector3",
+			Color = "Color3", BrickColor = "BrickColor", Material = "enum:Material", Transparency = "number",
+			CollisionFidelity = "enum:CollisionFidelity", RenderFidelity = "enum:RenderFidelity",
+			PivotOffset = "CFrame", InitialSize = "Vector3", UsePartColor = "bool",
+		}),
 		ObjectValue = value("Instance?"),
 		StringValue = value("string"),
 		IntValue = value("number"),
@@ -437,6 +455,22 @@ local function installInstances(world)
 			if rawget(child, "_props").Name == name then return child end
 		end
 		return nil
+	end
+	function Methods.Clone(self)
+		local copy = Instance.new(rawget(self, "_class"))
+		local srcProps = rawget(self, "_props")
+		local dstProps = rawget(copy, "_props")
+		for k, v in pairs(srcProps) do dstProps[k] = v end
+		for _, tag in ipairs(rawget(self, "_tags")) do copy:AddTag(tag) end
+		return copy
+	end
+	function Methods.SubstituteGeometry(self, source)
+		-- Mirrors Studio: preserves CFrame/Name/Parent/Attributes/Tags/Children,
+		-- overwrites Size with source's unscaled Size.
+		local props = rawget(self, "_props")
+		props.Size = source.Size
+		props._set_Size = true
+		rawset(self, "_substitutedFrom", source)
 	end
 
 	Instance = {
